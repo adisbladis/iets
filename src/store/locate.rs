@@ -37,12 +37,18 @@ impl Slot {
     }
 }
 
+/// What a session's eval store answered for a path: the references of a
+/// valid store path never change.
 #[derive(Default)]
-pub(crate) struct References(Mutex<HashMap<String, Arc<Slot>>>);
+pub(crate) struct References {
+    slots: Mutex<HashMap<String, Arc<Slot>>>,
+    /// The queries [`prefetch_references`] started in this session.
+    started: AtomicUsize,
+}
 
 impl References {
     fn slot(&self, full: &str) -> (Arc<Slot>, bool) {
-        let mut table = self.0.lock().expect("references cache");
+        let mut table = self.slots.lock().expect("references cache");
         match table.entry(full.to_string()) {
             Entry::Occupied(e) => (e.get().clone(), false),
             Entry::Vacant(e) => (e.insert(Arc::default()).clone(), true),
@@ -69,13 +75,13 @@ const MAX_PREFETCH: usize = 8;
 
 /// Starts `references_of(path)` on a thread.
 pub fn prefetch_references(path: StorePath, session: Arc<Session>) {
-    static STARTED: AtomicUsize = AtomicUsize::new(0);
-    if STARTED.load(Ordering::Relaxed) >= MAX_PREFETCH {
+    let refs = &session.references;
+    if refs.started.load(Ordering::Relaxed) >= MAX_PREFETCH {
         return;
     }
     let full = path.to_string();
-    let (s, new) = session.references.slot(&full);
-    if new && STARTED.fetch_add(1, Ordering::Relaxed) < MAX_PREFETCH {
+    let (s, new) = refs.slot(&full);
+    if new && refs.started.fetch_add(1, Ordering::Relaxed) < MAX_PREFETCH {
         thread::spawn(move || {
             s.get_or_query(|| query_references(&full, &session));
         });
