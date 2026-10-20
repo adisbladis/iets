@@ -162,7 +162,12 @@ fn print_value<const MODERN: bool>(
     let w = if MODERN {
         match ev.force(w) {
             Ok(w) => w,
-            Err(e) if !matches!(e.kind, ErrorKind::Unsupported | ErrorKind::StackOverflow) => {
+            Err(e)
+                if !matches!(
+                    e.kind,
+                    ErrorKind::Unsupported | ErrorKind::StackOverflow | ErrorKind::Budget
+                ) =>
+            {
                 // The failed read has no observation to invalidate a cached result.
                 ev.trace().mark_uncacheable();
                 out.extend_from_slice("«error: ".as_bytes());
