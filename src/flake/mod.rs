@@ -498,8 +498,10 @@ pub fn get_flake(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word
         .transpose()
         .map_err(|e| eval_error(e, pos))?;
     if expected.is_none() && ev.pure() {
-        // a rev may lock it; the real nix decides that
-        if p.input.contains_key("rev") || p.input.contains_key("narHash") {
+        // a rev may lock another type of input; the real nix decides that.
+        // A path input is locked by its narHash alone.
+        let is_path = source::str_attr(&p.input, "type") == Some("path");
+        if !is_path && (p.input.contains_key("rev") || p.input.contains_key("narHash")) {
             return Err(unsupported("in pure evaluation mode"));
         }
         // flake-primops.cc prints the primop's position, which it never has
@@ -535,6 +537,11 @@ pub fn get_flake(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word
     };
     let fr = local_flake(&full, true, Vec::new()).map_err(|e| eval_error(e, pos))?;
     let mut attrs = p.input;
+    // Input::getRev reads any SHA-1 form or a hash with its type, and
+    // emitTreeAttrs shows it in hex
+    if let Some(rev) = flakeref::rev(&attrs).map_err(|e| eval_error(e, pos))? {
+        attrs.insert("rev".into(), AttrVal::Str(rev));
+    }
     attrs.insert("narHash".into(), AttrVal::Str(hash.to_sri()));
     attrs
         .entry("lastModified".into())
