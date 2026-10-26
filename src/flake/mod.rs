@@ -11,7 +11,7 @@ pub mod flakeref;
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io, mem};
 
-use crate::builtins::fetch::{self, fetch_tree};
+use crate::builtins::fetch::{self, fetch_final_tree};
 use crate::builtins::store_hooks::{self, locate};
 use crate::compile;
 use crate::compile::ir::ParamIr;
@@ -441,7 +441,9 @@ fn load_flake_tree(
     // one is there only with `fetch-tree` or `flakes` (`builtins::exposed`),
     // and `call-flake.nix` needs it either way
     let fetch_sym = ev.sym(b"fetchTree");
-    let fetch_tree = ev.arena.mk_primop("fetchTree", 1, fetch_tree, fetch_sym);
+    let fetch_tree = ev
+        .arena
+        .mk_primop("fetchTree", 1, fetch_final_tree, fetch_sym);
     ev.apply(call_flake, &[lock_str, overrides, fetch_tree], pos)
 }
 
@@ -516,7 +518,13 @@ pub fn get_flake(ev: &mut Evaluator, args: &[Word], pos: Pos) -> EvalResult<Word
     let Some(path) = source::str_attr(&p.input, "path") else {
         return Err(unsupported("(only a local path)"));
     };
-    let (hash, mtime) = match fetch::path_nar_hash(ev, path, expected.as_ref(), pos)? {
+    // the store path its NAR hash names, which the store holds, is that tree
+    let held = expected.filter(|h| fetch::held_tree(ev, path, h, false).is_some());
+    let found = match held {
+        Some(hash) => Ok((hash, 0)),
+        None => fetch::path_nar_hash(ev, path, expected.as_ref(), pos)?,
+    };
+    let (hash, mtime) = match found {
         Ok(found) => found,
         Err(got) => {
             let expected = expected.expect("only a narHash mismatches");
