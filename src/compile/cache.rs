@@ -1555,7 +1555,7 @@ mod tests {
 
     /// A valid entry for `SRC`, with the evaluator that made it.
     fn entry() -> (Evaluator, Vec<u8>, u32, u32) {
-        let mut ev = Evaluator::new();
+        let mut ev = Evaluator::new().unwrap();
         let file = ev.add_file(PATH, SRC.as_bytes());
         let base = ev.files[file.0 as usize].base;
         let ir = ev
@@ -1587,7 +1587,10 @@ mod tests {
         cache.min_size = 0;
         cache.stats = false;
         let cache = Arc::new(cache);
-        let mut ev = EvalConfig::new().ir_cache(Some(cache.clone())).build();
+        let mut ev = EvalConfig::new()
+            .ir_cache(Some(cache.clone()))
+            .build()
+            .unwrap();
         let source = b"./payload";
         let read = |ev: &mut Evaluator, base: &[u8]| {
             let ir = ev.compile_file(PATH, source.to_vec(), base).unwrap();
@@ -1680,7 +1683,7 @@ mod tests {
         ];
         for (n, src) in CASES.iter().enumerate() {
             let path = format!("/t/fuzz{n}.nix").into_bytes();
-            let mut ev = Evaluator::new();
+            let mut ev = Evaluator::new().unwrap();
             let file = ev.add_file(&path, src.as_bytes());
             let base = ev.files[file.0 as usize].base;
             let span = src.len() as u32;

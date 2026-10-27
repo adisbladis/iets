@@ -728,7 +728,7 @@ mod tests {
 
     #[test]
     fn plan_deep_to_file_chain_on_a_small_stack() {
-        let mut ev = Evaluator::new();
+        let mut ev = Evaluator::new().unwrap();
         let value = ev.eval_string(
             r#"let text = builtins.foldl' (prev: i: builtins.toFile "item" "${toString i} ${prev}")
                  (builtins.toFile "item" "start") (builtins.genList (i: i) 2048);

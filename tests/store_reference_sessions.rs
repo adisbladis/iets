@@ -71,7 +71,11 @@ fn read_file_uses_the_current_sessions_store() {
         let _owner = owner.enter();
         assert!(!references_of(&path).is_empty());
     }
-    let mut ev = EvalConfig::new().session(owner).pure(false).build();
+    let mut ev = EvalConfig::new()
+        .session(owner)
+        .pure(false)
+        .build()
+        .unwrap();
     let mut eval = Eval::new(&mut ev);
     for path in [&first, &second] {
         // The first path is cached in both sessions; the second needs a daemon.

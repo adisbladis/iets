@@ -401,7 +401,7 @@ fn dir_attrs(
 
 #[test]
 fn read_dir_interns_names_in_lexical_order() {
-    let mut ev = Evaluator::new();
+    let mut ev = Evaluator::new().unwrap();
     let reversed = [b"lateYq", b"lateXq"].map(|name| (name.to_vec(), FileType::Regular));
     dir_attrs(&mut ev, reversed.into(), Pos::NONE).unwrap();
     let result = ev.eval_string(

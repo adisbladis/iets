@@ -792,7 +792,7 @@ mod tests {
 
     #[test]
     fn rebuilding_an_equal_derivation_keeps_its_first_attribute() {
-        let mut ev = Evaluator::new();
+        let mut ev = Evaluator::new().unwrap();
         let src = br#"{
           a = derivation { name = "same"; system = "test"; builder = "/bin/test"; };
           z = derivation { name = "same"; system = "test"; builder = "/bin/test"; };

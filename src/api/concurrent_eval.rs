@@ -513,7 +513,7 @@ fn failed_helper_stack_releases_the_session() {
     let weak = Arc::downgrade(&session);
     {
         let _entered = session.enter();
-        let ev = EvalConfig::default().build();
+        let ev = EvalConfig::default().build().unwrap();
         // A zero-sized helper stack fails to map; the main stack is independent.
         try_run(2, ev, |_| {}).expect("the main fiber runs");
     }

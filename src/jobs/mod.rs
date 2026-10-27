@@ -937,8 +937,8 @@ mod tests {
     fn walk_uses_the_evaluators_chunk() {
         let ambient = Session::new();
         let _entered = ambient.enter();
-        let mut first = EvalConfig::new().session(ambient.clone()).build();
-        let mut second = EvalConfig::new().session(Session::new()).build();
+        let mut first = EvalConfig::new().session(ambient.clone()).build().unwrap();
+        let mut second = EvalConfig::new().session(Session::new()).build().unwrap();
         for (ev, chunk) in [(&mut first, 0), (&mut second, 1)] {
             let args = ev.empty_attrs();
             configure(
@@ -975,7 +975,7 @@ mod tests {
             ..Config::default()
         };
         lints.set("or-non-attrs", Level::Warn).unwrap();
-        let mut ev = EvalConfig::new().lints(lints).build();
+        let mut ev = EvalConfig::new().lints(lints).build().unwrap();
         let args = ev.empty_attrs();
         configure(
             &mut ev,
@@ -1013,7 +1013,7 @@ mod tests {
 
     #[test]
     fn metadata_at_the_depth_limit_can_reject_a_leaf_without_descending() {
-        let mut ev = Evaluator::new();
+        let mut ev = Evaluator::new().unwrap();
         let nested = ev.mk_list(&[Word::NULL]);
         ev.call_depth = MAX_CALL_DEPTH;
         assert!(!check_meta(&mut ev, Word::NULL, Pos::NONE).unwrap());
@@ -1035,7 +1035,7 @@ mod tests {
 
     #[test]
     fn a_numeric_name_selects_an_attribute_under_a_set() {
-        let mut ev = Evaluator::new();
+        let mut ev = Evaluator::new().unwrap();
         let args = ev.eval_string("{ }", b"/").unwrap();
         configure(&mut ev, Opts::default(), args, None);
         let root = ev

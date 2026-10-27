@@ -869,7 +869,7 @@ mod tests {
 
     #[test]
     fn coercion_walk_stops_cancelled_helper() {
-        let mut ev = Evaluator::new();
+        let mut ev = Evaluator::new().unwrap();
         ev.par.is_main = false;
         // Cancellation short-circuits before accessing a runtime slot.
         ev.par.cancelled = true;
@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn coercion_walk_depth_limit_is_unchanged() {
-        let mut ev = Evaluator::new();
+        let mut ev = Evaluator::new().unwrap();
         assert!(coerce_walk(&mut ev, Word::TRUE, 64));
         assert!(!coerce_walk(&mut ev, Word::TRUE, 65));
     }

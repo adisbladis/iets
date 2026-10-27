@@ -734,7 +734,7 @@ mod tests {
 
     #[test]
     fn virtual_tree_reads_go_to_the_local_files() {
-        let ev = Evaluator::new();
+        let ev = Evaluator::new().unwrap();
         let root = PathBuf::from("/r");
         let sp = StorePath::parse("/nix/store/z4wkdlk69gck09s64a8ghpn6h7bxhkyy-source").unwrap();
         let accepted: HashSet<PathBuf> = ["/r/flake.nix", "/r/a", "/r/a/b.nix"]
@@ -771,7 +771,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("source");
         fs::write(&file, b"copied bytes").unwrap();
-        let mut writer = Evaluator::new();
+        let mut writer = Evaluator::new().unwrap();
         let path = writer.arena.alloc_bytes(&sys::path_to_internal(&file));
         let mut reader = writer.clone();
         let full = copy_path_to_store(&mut writer, path, Pos::NONE).unwrap();
@@ -786,7 +786,7 @@ mod tests {
         );
 
         // Make registration fail at its lock on a fresh pair of evaluators.
-        let mut writer = Evaluator::new();
+        let mut writer = Evaluator::new().unwrap();
         let mut reader = writer.clone();
         let known = writer.known.clone();
         catch_unwind(AssertUnwindSafe(|| {

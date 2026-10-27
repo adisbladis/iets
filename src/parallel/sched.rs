@@ -995,7 +995,7 @@ mod tests {
 
     #[test]
     fn a_helper_does_not_recount_the_templates_derivations() {
-        let mut ev = Evaluator::new();
+        let mut ev = Evaluator::new().unwrap();
         ev.drv.nr_derivations = 1;
         let driver = Box::new(force::SyncEv(ev.clone()));
         let rt = Runtime::start(1, driver, fiber::DEFAULT_STACK).unwrap();
