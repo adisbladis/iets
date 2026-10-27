@@ -165,7 +165,10 @@ fn print_value<const MODERN: bool>(
             Err(e)
                 if !matches!(
                     e.kind,
-                    ErrorKind::Unsupported | ErrorKind::StackOverflow | ErrorKind::Budget
+                    ErrorKind::Unsupported
+                        | ErrorKind::StackOverflow
+                        | ErrorKind::Budget
+                        | ErrorKind::Exhausted
                 ) =>
             {
                 // The failed read has no observation to invalidate a cached result.
