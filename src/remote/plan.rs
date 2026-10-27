@@ -240,6 +240,13 @@ pub fn missing_top_down<N: Copy + Eq + Hashable>(
 }
 
 impl Plan {
+    /// Every path the plan makes valid: the sources in registration order,
+    /// then the derivations, each after its input drvs. A host roots them
+    /// before the upload lands them.
+    pub fn paths(&self) -> impl Iterator<Item = &StorePath> {
+        (self.sources.iter()).chain(self.drvs.iter().map(Object::store_path))
+    }
+
     /// The plan's paths in the closure of `roots` that the store lacks
     /// (`missing_top_down`). A valid path answers for its references.
     pub fn query_missing<'a>(
