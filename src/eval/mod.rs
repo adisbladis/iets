@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::PathBuf;
-#[cfg(not(target_os = "wasi"))]
+#[cfg(all(feature = "cli", not(target_os = "wasi")))]
 use std::ptr;
 use std::str::from_utf8;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -3661,8 +3661,9 @@ impl Evaluator {
             self.import_cache.len(),
             crate::builtins::text::regex_cache_len()
         );
-        // SAFETY: a null argument prints to stderr.
-        #[cfg(not(target_os = "wasi"))]
+        // SAFETY: a null argument prints to stderr. mimalloc is the binary's
+        // allocator; a library host has its own.
+        #[cfg(all(feature = "cli", not(target_os = "wasi")))]
         unsafe {
             libmimalloc_sys::mi_stats_print(ptr::null_mut())
         };

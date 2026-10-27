@@ -134,6 +134,7 @@ pub fn print_ambiguous(
 }
 
 /// Modern `nix eval` forces each member as it prints it.
+#[cfg(feature = "cli")]
 pub(crate) fn print_eval(ev: &mut Evaluator, w: Word, out: &mut Vec<u8>) -> EvalResult<()> {
     print_value::<true>(ev, w, 1, out, &mut FxHashSet::default(), 0)
 }

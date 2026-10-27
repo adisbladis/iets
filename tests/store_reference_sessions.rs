@@ -1,5 +1,5 @@
 //! Each embedded command reads references from its configured eval store.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "cli"))]
 
 mod e2e;
 mod hermetic;

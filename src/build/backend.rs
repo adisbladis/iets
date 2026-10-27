@@ -202,7 +202,8 @@ pub fn add_roots(conn: &mut Connection, links: &[(String, Option<String>)]) -> R
     Ok(())
 }
 
-/// Connects the transport `url` names.
+/// Connects the transport `url` names. A build without the `grpc` feature
+/// has no `grpc://` client, and says so.
 pub fn open(
     transport: &Transport,
     options: &Options,

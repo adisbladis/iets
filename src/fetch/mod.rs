@@ -7,7 +7,8 @@
 pub mod git;
 pub mod http;
 pub mod lfs;
-#[cfg(not(target_os = "wasi"))]
+// the CA roots the HTTP and grpc:// clients verify a server with
+#[cfg(all(not(target_os = "wasi"), any(feature = "http", feature = "grpc")))]
 pub mod roots;
 pub mod spool;
 pub mod unpack;

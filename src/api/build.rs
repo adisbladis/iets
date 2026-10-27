@@ -120,6 +120,7 @@ pub fn plan(ev: &Evaluator, roots: &[StorePath]) -> Result<Plan> {
 }
 
 /// Registers evaluated objects in the local store, where existing references are valid.
+#[cfg(feature = "cli")]
 pub(crate) fn register(ev: &Evaluator, transport: &Transport, options: &Options) -> Result<()> {
     let (roots, plan) = {
         let drvs = ev.drv.drvs.lock();

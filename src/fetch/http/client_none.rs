@@ -1,10 +1,12 @@
-//! The network half of [`super`] on a platform without sockets: `file:` URLs
-//! still work, and any other URL fails when it is fetched.
+//! The network half of [`super`] on a platform without sockets, and in a build
+//! without the `http` feature: `file:` URLs still work, and any other URL fails
+//! when it is fetched. Without the feature the failure is a refused download,
+//! as `IETS_OFFLINE` refuses one.
 
 use std::io::Read;
 
 use super::{Limits, bad, get_or_read};
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 pub(super) fn fetch(
     url: &str,
@@ -13,7 +15,13 @@ pub(super) fn fetch(
     _: Limits,
     _: impl FnOnce(Box<dyn Read>, &[String]) -> Result<u64>,
 ) -> Result<u64> {
-    Err(bad(url, "this platform has no network"))
+    if cfg!(target_os = "wasi") {
+        return Err(bad(url, "this platform has no network"));
+    }
+    Err(Error::Offline(format!(
+        "cannot fetch '{}': iets is built without the http feature",
+        super::shown(url)
+    )))
 }
 
 /// [`get`], with no connection to keep.

@@ -1,8 +1,8 @@
 //! The one HTTP client iets has: a streaming GET, for the fetch builtins
 //! (`builtins::fetch`). The network half is `client`, which a platform without
-//! sockets replaces with a stub. Here the bytes get decompressed and limited,
-//! the same for both. A `file://` URL is no download. [`get_or_read`] reads
-//! it, for a URL the user named.
+//! sockets, and a build without the `http` feature, replaces with a stub. Here
+//! the bytes get decompressed and limited, the same for both. A `file://` URL
+//! is no download. [`get_or_read`] reads it, for a URL the user named.
 
 use std::cell::Cell;
 use std::fs::File;
@@ -20,7 +20,10 @@ use crate::remote::worker;
 use crate::session::Session;
 use crate::sys;
 
-#[cfg_attr(target_os = "wasi", path = "http/client_none.rs")]
+#[cfg_attr(
+    any(target_os = "wasi", not(feature = "http")),
+    path = "http/client_none.rs"
+)]
 mod client;
 
 pub use client::Kept;
@@ -503,16 +506,28 @@ pub fn decompress(bytes: Vec<u8>) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tempfile::tempdir;
 
     use std::fs;
+    #[cfg(feature = "http")]
     use std::net::{TcpListener, TcpStream};
     use std::path::Path;
+    #[cfg(feature = "http")]
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(feature = "http")]
     use std::sync::mpsc::{self, Receiver};
+    #[cfg(feature = "http")]
     use std::thread;
+
+    /// How [`get`] refuses a `file:` URL: the HTTP client names its scheme,
+    /// and a build without the client refuses every URL.
+    pub(crate) const REFUSED: &str = if cfg!(feature = "http") {
+        "unsupported scheme 'file'"
+    } else {
+        "built without the http feature"
+    };
 
     #[test]
     fn cached_lz4_nar_spans_frames() {
@@ -615,6 +630,7 @@ mod tests {
 
     /// A server on 127.0.0.1 for `n` connections, one after the other: `reply`
     /// answers each; the lowercased request heads come out of the receiver.
+    #[cfg(feature = "http")]
     fn serve(
         n: usize,
         reply: impl Fn(&str, &mut TcpStream) + Send + 'static,
@@ -638,6 +654,7 @@ mod tests {
         (port, rx)
     }
 
+    #[cfg(feature = "http")]
     fn respond(c: &mut TcpStream, status: &str, extra: &str, body: &[u8]) {
         let len = body.len();
         let head = format!("HTTP/1.1 {status}\r\n{extra}content-length: {len}\r\n\r\n");
@@ -656,6 +673,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "http")]
     fn compressed_narinfo_on_kept_and_redirected_connections() {
         let text = b"x";
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -679,6 +697,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "http")]
     fn credentials_stay_on_the_first_origin() {
         let (other, seen_other) = serve(1, |_, c| respond(c, "200 OK", "", b"hello"));
         let (first, seen_first) = serve(2, move |head, c| {
@@ -708,6 +727,7 @@ mod tests {
     /// A download against a server that sends `sent` and then holds the
     /// connection open until the call has returned: only the stall limit can
     /// end the call, however long the host takes to schedule either side.
+    #[cfg(feature = "http")]
     fn stalled(sent: &'static [u8]) -> String {
         let (hold, held) = mpsc::channel::<()>();
         let (port, _) = serve(1, move |_, c| {
@@ -725,12 +745,14 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "http")]
     fn a_server_that_never_answers_is_a_stall() {
         let e = stalled(b"");
         assert!(e.contains("no response (stalled-download-timeout)"), "{e}");
     }
 
     #[test]
+    #[cfg(feature = "http")]
     fn a_stalled_download_fails() {
         // a server the host does not schedule within the limit ends in the
         // wait for the status line instead, which is the same limit
@@ -750,10 +772,20 @@ mod tests {
         let d = tempdir().unwrap();
         let url = file_url(d.path(), "f", b"local");
         let e = get(&url, &[], limits(), false, &mut Vec::new()).unwrap_err();
-        assert!(e.to_string().contains("unsupported scheme 'file'"), "{e}");
+        assert!(e.to_string().contains(REFUSED), "{e}");
         let mut out = Vec::new();
         get_or_read(&url, &[], limits(), false, &mut out).unwrap();
         assert_eq!(out, b"local");
+    }
+
+    /// A binary cache on this machine is read through [`Kept`] as
+    /// [`get_or_read`] reads it, with the HTTP client or without it.
+    #[test]
+    fn a_kept_connection_reads_a_file_url() {
+        let d = tempdir().unwrap();
+        let url = file_url(d.path(), "x.narinfo", b"StorePath: x\n");
+        let mut kept = Kept::new().unwrap();
+        assert_eq!(kept.get(&url, limits()).unwrap(), b"StorePath: x\n");
     }
 
     #[test]
@@ -777,6 +809,7 @@ mod tests {
     /// libcurl sends `user:password@host` as Basic credentials, and no message
     /// ever prints the password.
     #[test]
+    #[cfg(feature = "http")]
     fn credentials_in_the_url_are_sent_and_never_printed() {
         // `serve` hands the request head over in lower case
         let want = format!(
@@ -807,6 +840,7 @@ mod tests {
 
     /// filetransfer.cc retries a 5xx and gives up on a 404.
     #[test]
+    #[cfg(feature = "http")]
     fn a_transient_status_is_retried() {
         let n = AtomicUsize::new(0);
         let (port, _) = serve(3, move |_, c| {

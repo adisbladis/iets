@@ -4,7 +4,7 @@
 pub mod closure;
 pub mod copy;
 pub mod event;
-#[cfg_attr(target_os = "wasi", path = "grpc_none.rs")]
+#[cfg_attr(any(target_os = "wasi", not(feature = "grpc")), path = "grpc_none.rs")]
 pub mod grpc;
 pub mod plan;
 pub mod worker;
