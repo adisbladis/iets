@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::eval::{EvalResult, Evaluator, Pos};
+use crate::flake;
+use crate::runtime::Word;
 use crate::source::{self, AttrVal, Attrs, Lock, SourceRef, lock};
 use crate::sys;
 
@@ -14,12 +16,23 @@ pub use crate::flake::FlakeRef;
 pub use crate::source::Tree;
 
 #[doc(inline)]
-pub use crate::flake::{is_flake_ref, parse_attr_path, select};
+pub use crate::flake::{is_flake_ref, parse_attr_path};
+
+/// eval-cache.cc:AttrCursor::findAlongAttrPath: walks `path` from `v`,
+/// forcing each step; `None` when a step is missing or is not an attrset.
+/// It runs in the evaluator's session.
+pub fn select(ev: &mut Evaluator, v: Word, path: &[String]) -> EvalResult<Option<Word>> {
+    let _entered = ev.enter();
+    flake::select(ev, v, path)
+}
 
 /// The flake's outputs, with the reference's attribute path selected from
-/// them. The lock is read, the inputs are fetched and `call-flake.nix` runs.
-#[doc(inline)]
-pub use crate::flake::eval_flake as outputs;
+/// them. The lock is read, the inputs are fetched and `call-flake.nix` runs,
+/// in the evaluator's session.
+pub fn outputs(ev: &mut Evaluator, fr: &FlakeRef) -> EvalResult<Word> {
+    let _entered = ev.enter();
+    flake::eval_flake(ev, fr)
+}
 
 /// A local path as a URL carries it: `/C:/x` for a Windows drive.
 fn url_path(p: &Path) -> String {
@@ -50,6 +63,7 @@ pub fn url(fr: &FlakeRef) -> String {
 
 /// The tree a reference names, copied or fetched if it is not here yet.
 pub fn tree(ev: &mut Evaluator, r: &SourceRef) -> EvalResult<Tree> {
+    let _entered = ev.enter();
     source::tree(ev, r, Pos::NONE)
 }
 

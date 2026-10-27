@@ -40,7 +40,7 @@ use crate::runtime::{
     Arena, AttrsObj, Cell, Ctx, EnvObj, Kind, ListObj, MAX_LEAVES, StringObj, ThunkObj, UNION_MIN,
     Value, ValueType, Word, ctx_to_arena, leaf_count,
 };
-use crate::session::Session;
+use crate::session::{Entered, Session};
 use crate::source::LazyStore;
 use crate::store::locate;
 use crate::store::narinfo::Fetched;
@@ -756,6 +756,9 @@ impl EvalConfig {
         if !self.pure {
             prefetch_store_entries(&self.search_path, &self.session);
         }
+        // the builtins read the settings of this session, not the thread's
+        let session = self.session.clone();
+        let _entered = session.enter();
         // the evaluator's session, which a stats line reads too
         let fold_arenas = self.session.settings().stats >= 1;
         let mut arena = Arena::in_heap(self.session.heap.clone());
@@ -904,6 +907,15 @@ impl Evaluator {
     #[inline]
     pub fn session(&self) -> &Arc<Session> {
         &self.session
+    }
+
+    /// Makes this evaluator's session the thread's until the guard drops, so
+    /// what evaluation reads without an evaluator at hand (the settings,
+    /// nix.conf, the log, the tree store) is its own. The `api` calls that
+    /// take an evaluator, `api::value::Eval` and `parallel::try_run` do this
+    /// themselves (docs/reference/library.md).
+    pub fn enter(&self) -> Entered {
+        self.session.enter()
     }
 
     #[inline]
