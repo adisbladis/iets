@@ -321,7 +321,7 @@ pub fn cmd_print_dev_env(argv: &[String]) -> i32 {
 fn dev_env_hit(d: &DevEnvArgs, hit: &CachedResult) -> error::Result<bool> {
     let present = match &d.transport {
         Transport::Unix(_) => Path::new(&hit.out_path).exists(),
-        Transport::Ssh { .. } | Transport::Grpc(_) => {
+        Transport::Ssh { .. } | Transport::Stdio { .. } | Transport::Grpc(_) => {
             let mut conn = Connection::open(&d.transport, &mut |_| {})?;
             !conn
                 .query_valid_paths(slice::from_ref(&hit.out_path), &mut |_| {})?
@@ -674,7 +674,7 @@ fn read_env_output(
             Transport::Unix(_) => {
                 fs::read(p).map_err(|e| CrateError::io(format!("cannot read '{p}'"), e))?
             }
-            Transport::Ssh { .. } | Transport::Grpc(_) => {
+            Transport::Ssh { .. } | Transport::Stdio { .. } | Transport::Grpc(_) => {
                 let dir = tmp::private_dir("iets-dev-env-")?;
                 let dest = dir.join(StorePath::parse(p)?.base_name());
                 conn.nar_from_path(p, &mut |e| sink.event(e), &mut |r| {

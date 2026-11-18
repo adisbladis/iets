@@ -187,11 +187,18 @@ pub enum Transport {
         /// `compress`: `-C`.
         compress: bool,
     },
+    /// A daemon this process starts for the connection and speaks to on its
+    /// standard input and output: the URL's `program` query parameter,
+    /// `nix-daemon` by default, and then always `--stdio`, as an `ssh-ng://`
+    /// store runs its remote program. It ends with the connection.
+    Stdio {
+        program: Vec<String>,
+    },
 }
 
 impl Transport {
     /// `daemon`, `unix://[/path]`, `ssh-ng://[user@]host[?remote-program=CMD]`,
-    /// `grpc://host:port[?…]`. `None` for every other scheme. A malformed
+    /// `stdio://[?program=CMD]`, `grpc://host:port[?…]`. `None` for every other scheme. A malformed
     /// `grpc://` URL is `None` too; `parse_checked` reports why.
     pub fn parse(url: &str) -> Option<Transport> {
         Transport::parse_checked(url, config::DEFAULT_SYSTEM).ok()?
@@ -218,6 +225,7 @@ impl Transport {
                 ..
             } => format!("ssh-ng://{u}@{host}"),
             Transport::Ssh { host, .. } => format!("ssh-ng://{host}"),
+            Transport::Stdio { .. } => "stdio://".into(),
         }
     }
 
@@ -229,6 +237,20 @@ impl Transport {
         }
         if let Some(path) = url.strip_prefix("unix://") {
             return Ok(Some(Transport::Unix(PathBuf::from(path))));
+        }
+        if let Some(rest) = url.strip_prefix("stdio://") {
+            let query = rest.split_once('?').map_or("", |(_, query)| query);
+            let mut program = vec!["nix-daemon".to_string()];
+            for (k, v) in query.split('&').filter_map(|kv| kv.split_once('=')) {
+                if k == "program" {
+                    program = percent_decode(v)
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect();
+                }
+            }
+            program.push("--stdio".to_string());
+            return Ok(Some(Transport::Stdio { program }));
         }
         let Some(rest) = url.strip_prefix("ssh-ng://") else {
             return Ok(None);
@@ -263,6 +285,55 @@ impl Transport {
             key,
             compress,
         }))
+    }
+}
+
+/// The ends of a connection over `cmd`'s standard input and output, its error
+/// as `cmd` names it, the child, and the cancel armed to kill it; `what` names
+/// the program where it cannot run.
+#[allow(clippy::type_complexity)]
+fn piped(
+    mut cmd: Command,
+    what: &str,
+    cancel: &Cancel,
+) -> Result<(
+    Box<dyn Write + Send>,
+    Box<dyn Read + Send>,
+    Option<Arc<Mutex<Child>>>,
+    Armed,
+)> {
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut c = cmd
+        .spawn()
+        .map_err(|e| Error::io(format!("cannot run {what}"), e))?;
+    let stdin = c.stdin.take().expect("piped");
+    let stdout = c.stdout.take().expect("piped");
+    let c = Arc::new(Mutex::new(c));
+    let child = c.clone();
+    // a child that was waited for is not signalled again
+    let kill = move || {
+        let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+    };
+    let armed = cancel.arm(kill).inspect_err(|_| {
+        let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = c.kill();
+        let _ = c.wait();
+    })?;
+    Ok((Box::new(stdin), Box::new(stdout), Some(c), armed))
+}
+
+/// `e`, a connection's failure to open, with what the daemon started for it
+/// wrote to `said`, if anything.
+fn with_said(e: Error, said: Option<fs::File>) -> Error {
+    use std::io::Seek;
+    let mut text = String::new();
+    if let Some(mut file) = said {
+        let _ = file.rewind();
+        let _ = file.take(64 << 10).read_to_string(&mut text);
+    }
+    match text.trim() {
+        "" => e,
+        text => Error::Protocol(format!("{e}; the daemon wrote: {text}")),
     }
 }
 
@@ -699,6 +770,9 @@ impl Connection {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        // What a daemon started for the connection wrote before it spoke the
+        // protocol, read back where the connection does not open.
+        let mut said: Option<fs::File> = None;
         let (to, from, child, armed): (Box<dyn Write + Send>, Box<dyn Read + Send>, _, _) =
             match transport {
                 Transport::Grpc(cfg) => {
@@ -720,27 +794,34 @@ impl Connection {
                 }
                 ssh @ Transport::Ssh { remote_program, .. } => {
                     let mut cmd = Command::new("ssh");
-                    cmd.args(ssh_args(ssh)?)
-                        .arg("--")
-                        .args(remote_program)
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::inherit());
-                    let mut c = cmd.spawn().map_err(|e| Error::io("cannot run ssh", e))?;
-                    let stdin = c.stdin.take().expect("piped");
-                    let stdout = c.stdout.take().expect("piped");
-                    let c = Arc::new(Mutex::new(c));
-                    let child = c.clone();
-                    // a child that was waited for is not signalled again
-                    let kill = move || {
-                        let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
-                    };
-                    let armed = cancel.arm(kill).inspect_err(|_| {
-                        let mut c = c.lock().unwrap_or_else(|e| e.into_inner());
-                        let _ = c.kill();
-                        let _ = c.wait();
+                    cmd.args(ssh_args(ssh)?).arg("--").args(remote_program);
+                    piped(cmd, "ssh", &cancel)?
+                }
+                Transport::Stdio { program } => {
+                    let (name, args) = program.split_first().ok_or_else(|| {
+                        Error::Usage("a 'stdio://' store names no program".into())
                     })?;
-                    (Box::new(stdin), Box::new(stdout), Some(c), armed)
+                    let mut cmd = Command::new(name);
+                    cmd.args(args);
+                    // The daemon is this process's helper: it dies with it.
+                    #[cfg(target_os = "linux")]
+                    // SAFETY: `prctl` alone, async-signal-safe, between fork and exec.
+                    unsafe {
+                        use std::os::unix::process::CommandExt;
+                        cmd.pre_exec(|| {
+                            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                            Ok(())
+                        });
+                    }
+                    let flags = rustix::fs::MemfdFlags::CLOEXEC;
+                    let file = rustix::fs::memfd_create("iets-daemon-stderr", flags)
+                        .map(fs::File::from)
+                        .map_err(|e| {
+                            Error::io("cannot hold the daemon's error output", e.into())
+                        })?;
+                    cmd.stderr(file.try_clone().map_err(conn)?);
+                    said = Some(file);
+                    piped(cmd, name, &cancel)?
                 }
             };
         let to: Box<dyn Write + Send> = Box::new(Cancellable {
@@ -772,8 +853,14 @@ impl Connection {
             ids: HashMap::new(),
             builds: BuildCounts::default(),
         };
-        conn.handshake()?;
-        conn.process_stderr(on_event)?;
+        if let Err(e) = conn
+            .handshake()
+            .and_then(|()| conn.process_stderr(on_event))
+        {
+            // The daemon is killed and waited for, so all it wrote is there.
+            drop(conn);
+            return Err(with_said(e, said));
+        }
         // ssh-store.cc:setOptions sends nothing, and nixbuild.net rejects the op.
         if !matches!(transport, Transport::Ssh { .. }) {
             conn.set_options(options, on_event)?;
@@ -1455,6 +1542,19 @@ mod tests {
         // nix.conf's default `store`, which `builder` falls back to.
         assert_eq!(Transport::parse("auto"), Transport::parse("daemon"));
         assert_eq!(Transport::parse(""), Transport::parse("daemon"));
+        let stdio = |program: &[&str]| {
+            Some(Transport::Stdio {
+                program: program.iter().map(|a| a.to_string()).collect(),
+            })
+        };
+        assert_eq!(
+            Transport::parse("stdio://"),
+            stdio(&["nix-daemon", "--stdio"])
+        );
+        assert_eq!(
+            Transport::parse("stdio://?program=nix-daemon%20--store%20local%3Froot%3D/tmp/s"),
+            stdio(&["nix-daemon", "--store", "local?root=/tmp/s", "--stdio"])
+        );
         let ssh = |url: &str| match Transport::parse(url) {
             Some(Transport::Ssh {
                 user,

@@ -99,6 +99,25 @@ pub fn answers(transport: &Transport) -> Result<()> {
     backend::open(transport, &Options::default(), &mut |_| {}).map(drop)
 }
 
+/// A worker connection whose temporary roots last as long as it does: each path
+/// [`Roots::hold`] is given stays in the daemon's store, valid or not yet, until
+/// the connection is dropped, as a Nix client's own roots last until it exits.
+pub struct Roots(crate::remote::worker::Connection);
+
+impl Roots {
+    /// A connection to the daemon `transport` names, opened under the session
+    /// this thread entered.
+    pub fn open(transport: &Transport) -> Result<Roots> {
+        crate::remote::worker::Connection::open(transport, &mut |_| {}).map(Roots)
+    }
+
+    /// Root each of `paths` for the connection's life, then answer which of
+    /// them are valid.
+    pub fn hold(&mut self, paths: &[String]) -> Result<Vec<String>> {
+        self.0.query_valid_paths(paths, &mut |_| {})
+    }
+}
+
 /// The upload plan for `roots`, from the derivations and sources this
 /// evaluation made. A root is a derivation, or a store path the evaluation
 /// added (a copied path, a `toFile` text, a tree fetched into the input
