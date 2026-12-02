@@ -66,7 +66,7 @@ windows-sys = { version = "0.61", features = [
 [features]
 default = ["cli"]
 # The `iets` binary and its command line (src/cli), which has every transport.
-cli = ["grpc", "http", "dep:mimalloc", "dep:libmimalloc-sys"]
+cli = ["grpc", "http", "bundled-roots", "dep:mimalloc", "dep:libmimalloc-sys"]
 # The grpc:// store. Without it, opening one is an `unsupported` error.
 grpc = [
     "dep:tonic",
@@ -76,7 +76,6 @@ grpc = [
     "dep:tokio-stream",
     "dep:rustls",
     "dep:rustls-native-certs",
-    "dep:webpki-roots",
     "dep:tonic-prost-build",
     "dep:protox",
 ]
@@ -89,8 +88,10 @@ http = [
     "dep:tokio-rustls",
     "dep:rustls",
     "dep:rustls-native-certs",
-    "dep:webpki-roots",
 ]
+# The Mozilla CA roots compiled in, which a host whose platform store holds
+# none falls back to. Without them, such a host refuses an https connection.
+bundled-roots = ["dep:webpki-roots"]
 # Memory census behind IETS_STATS=2 (docs/reference/settings.md); off the hot path when unset.
 stats2 = []
 
