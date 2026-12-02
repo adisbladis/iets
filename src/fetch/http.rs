@@ -529,6 +529,31 @@ pub(crate) mod tests {
         "built without the http feature"
     };
 
+    /// A download its session's cancel reaches ends where it waits, as a
+    /// cancelled store connection does, though its server never answers.
+    #[test]
+    #[cfg(feature = "http")]
+    fn a_cancelled_session_ends_its_download() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let held = thread::spawn(move || listener.accept().map(|(conn, _)| conn));
+        let session = Session::new();
+        let asked = session.clone();
+        let download = thread::spawn(move || {
+            let _entered = asked.enter();
+            let url = format!("http://127.0.0.1:{port}/x");
+            get(&url, &[], limits(), false, &mut Vec::new())
+        });
+        let _conn = held.join().unwrap().unwrap();
+        session.cancel.cancel();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(download.join().unwrap()));
+        let ended = rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the download ends once cancelled");
+        assert!(matches!(ended, Err(Error::Cancelled)), "{ended:?}");
+    }
+
     #[test]
     fn cached_lz4_nar_spans_frames() {
         let mut bytes = Vec::new();

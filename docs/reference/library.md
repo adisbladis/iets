@@ -140,7 +140,7 @@ not move the fallback session's stores, which every thread shares.
 `session.cancel.cancel()` withdraws the session's work on a store, from any
 thread: every connection the session opened to a daemon, an ssh store or a
 `grpc://` store is shut, and the upload, build or query waiting on it returns
-`api::Error::Cancelled`. A `Dispatch`, and the connection of
+`api::Error::Cancelled`, and so does a download its evaluation makes. A `Dispatch`, and the connection of
 `api::build::answers`, belong to the session the thread had entered when they
 were opened. Cancelling is final: the session's next connection fails at
 once with `Error::Cancelled`, so make a new session for the next request.
