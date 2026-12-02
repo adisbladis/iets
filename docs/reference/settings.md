@@ -428,9 +428,11 @@ name.
 Some settings are out of reach:
 
 - A setting of the system `nix.conf` that is both a client and a store
-  setting (`netrc-file`, `ssl-cert-file`, `http2`, the `download-*`
-  group) acts in the daemon only. iets's own fetcher does not read it. Use
-  `NIX_SSL_CERT_FILE` for the CA bundle. The fetcher retries a
+  setting (`ssl-cert-file`, `http2`, the `download-*` group) acts in the
+  daemon only. iets's own fetcher does not read it. Use `NIX_SSL_CERT_FILE`
+  for the CA bundle. `netrc-file` (by default `/etc/nix/netrc`) gives a
+  download the login of its host's `machine` entry, else the `default` one,
+  where the URL and the request carry none, as libcurl reads it. The fetcher retries a
   transient HTTP status with Nix's defaults and backoff. A 404, a 410 and
   an authorisation failure are final.
 - `extra-platforms`, `system-features` and the other store settings change

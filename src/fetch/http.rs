@@ -400,13 +400,31 @@ pub(super) fn request(
 ) -> Result<u64> {
     let (tx, rx) = tokio::sync::mpsc::channel(QUEUE);
     let target = url.to_string();
-    let sent = headers.to_vec();
+    let mut sent = headers.to_vec();
+    sent.extend(netrc_login(url, &sent));
+    // the session's cancel ends the download where it waits, as it shuts a store's connection
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let stopping = stop.clone();
+    let _armed = Session::current()
+        .cancel
+        .arm(move || stopping.notify_one())
+        .map_err(|_| Error::Cancelled)?;
     let download = thread::spawn(move || -> Result<()> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| Error::io("cannot start a tokio runtime", e))?;
-        rt.block_on(stream(&target, &sent, body, limits, tx))
+        rt.block_on(async move {
+            let mut streaming = std::pin::pin!(stream(&target, &sent, body, limits, tx));
+            let mut stopped = std::pin::pin!(stop.notified());
+            std::future::poll_fn(move |cx| {
+                if stopped.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(Error::Cancelled));
+                }
+                streaming.as_mut().poll(cx)
+            })
+            .await
+        })
     });
     let queued = Queued {
         rx,
@@ -418,6 +436,75 @@ pub(super) fn request(
         .join()
         .map_err(|_| Error::Store("the download thread panicked".into()))??;
     read
+}
+
+/// The Basic credentials the `netrc-file` setting gives `url`'s host, as
+/// libcurl reads them for a download (`CURLOPT_NETRC_FILE`): the entry for its
+/// `machine`, else the `default` one. None where the request carries
+/// credentials of its own, the URL its `user:password` or a header.
+fn netrc_login(url: &str, headers: &[(String, String)]) -> Option<(String, String)> {
+    let u = Url::parse(url).ok()?;
+    if u.userinfo.is_some()
+        || headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+    {
+        return None;
+    }
+    let session = Session::current();
+    let file = session
+        .nix_conf()
+        .str("netrc-file")
+        .unwrap_or("/etc/nix/netrc")
+        .to_string();
+    let text = std::fs::read_to_string(file).ok()?;
+    let (login, password) = netrc_entry(&text, &u.host)?;
+    let b64 = hash::base64_encode(format!("{login}:{password}").as_bytes());
+    Some(("Authorization".into(), format!("Basic {b64}")))
+}
+
+/// The login and password a netrc text holds for `host`: its `machine` entry,
+/// else its `default`.
+fn netrc_entry(text: &str, host: &str) -> Option<(String, String)> {
+    let mut tokens = text.split_whitespace();
+    let (mut found, mut fallback) = (None, None);
+    let mut entry: Option<(bool, Option<String>, Option<String>)> = None;
+    let mut close = |entry: &mut Option<(bool, Option<String>, Option<String>)>| {
+        if let Some((machine, Some(login), Some(password))) = entry.take() {
+            match machine {
+                true => found = found.take().or(Some((login, password))),
+                false => fallback = fallback.take().or(Some((login, password))),
+            }
+        }
+    };
+    while let Some(token) = tokens.next() {
+        match token {
+            "machine" => {
+                close(&mut entry);
+                let named = tokens.next()?;
+                entry = named
+                    .eq_ignore_ascii_case(host)
+                    .then_some((true, None, None));
+            }
+            "default" => {
+                close(&mut entry);
+                entry = Some((false, None, None));
+            }
+            "login" | "password" | "account" => {
+                let value = tokens.next()?.to_string();
+                if let Some((_, login, password)) = &mut entry {
+                    match token {
+                        "login" => *login = Some(value),
+                        "password" => *password = Some(value),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    close(&mut entry);
+    found.or(fallback)
 }
 
 /// The reading half of the queue: hyper's frames, one after the other.
@@ -637,6 +724,63 @@ mod tests {
     use std::sync::mpsc::{self, Receiver};
     use std::task::Waker;
     use tokio::io::AsyncRead;
+
+    /// A netrc gives a host its `machine` entry's login, else the `default`
+    /// one, and nothing where neither is there.
+    #[test]
+    fn a_netrc_gives_a_host_its_machine_else_its_default() {
+        let text = "machine a.example login alice password one\n\
+                    default login anyone password two\n\
+                    machine b.example\n  login bob\n  password three\n";
+        assert_eq!(
+            netrc_entry(text, "a.example"),
+            Some(("alice".into(), "one".into()))
+        );
+        assert_eq!(
+            netrc_entry(text, "B.example"),
+            Some(("bob".into(), "three".into()))
+        );
+        assert_eq!(
+            netrc_entry(text, "c.example"),
+            Some(("anyone".into(), "two".into()))
+        );
+        assert_eq!(
+            netrc_entry("machine a.example login x password y", "c.example"),
+            None
+        );
+    }
+
+    /// A download its session's cancel reaches ends where it waits, as a
+    /// cancelled store connection does, though its server never answers.
+    #[test]
+    fn a_cancelled_session_ends_its_download() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let held = thread::spawn(move || listener.accept().map(|(conn, _)| conn));
+        let session = Session::new();
+        let asked = session.clone();
+        let download = thread::spawn(move || {
+            let _entered = asked.enter();
+            request(
+                &format!("http://127.0.0.1:{port}/x"),
+                &[],
+                None,
+                limits(),
+                |mut body| {
+                    let mut sink = Vec::new();
+                    io::copy(&mut body, &mut sink).map_err(|e| Error::io("read", e))
+                },
+            )
+        });
+        let _conn = held.join().unwrap().unwrap();
+        session.cancel.cancel();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(download.join().unwrap()));
+        let ended = rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the download ends once cancelled");
+        assert!(matches!(ended, Err(Error::Cancelled)), "{ended:?}");
+    }
 
     #[test]
     fn urls_split() {
