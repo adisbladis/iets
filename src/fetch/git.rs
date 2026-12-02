@@ -98,12 +98,22 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> (bool, String) {
     run(command(dir, args))
 }
 
-/// `git ARGS` talking to a remote from `dir`, its errors on the terminal.
-fn loud(dir: &Path, args: &[&str], local_ok: bool) -> bool {
-    let c = transport(dir, args, local_ok)
+/// `git ARGS` talking to a remote from `dir`: where it fails, the last lines
+/// git said, which the failure's words carry, so a library writes nothing to a
+/// terminal of its own.
+fn loud(dir: &Path, args: &[&str], local_ok: bool) -> Result<(), String> {
+    let out = transport(dir, args, local_ok)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .status();
-    c.is_ok_and(|s| s.success())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+    Err(lines[lines.len().saturating_sub(4)..].join("\n"))
 }
 
 /// A ref names a file under the clone, so it may not leave it.
@@ -267,9 +277,12 @@ fn fetch(want: &Want) -> Result<Fetched, String> {
             want.url,
             &refspec,
         ];
-        if !loud(&dir, &args, want.local_ok) {
+        if let Err(said) = loud(&dir, &args, want.local_ok) {
             if want.rev.is_some() || !local_ref.exists() {
-                return Err(format!("Failed to fetch git repository '{}'", want.url));
+                return Err(format!(
+                    "Failed to fetch git repository '{}': {said}",
+                    want.url
+                ));
             }
             log::line(&format!(
                 "warning: could not update local clone of Git repository '{}'; continuing with the most recent version",
@@ -370,9 +383,9 @@ fn history(dir: &Path, rev: &str) -> Result<PathBuf, String> {
         &refspec,
     ];
     match loud(&hist, &args, is_local(&url)) {
-        true => Ok(hist),
-        false => Err(format!(
-            "Failed to fetch the history of git repository '{url}'"
+        Ok(()) => Ok(hist),
+        Err(said) => Err(format!(
+            "Failed to fetch the history of git repository '{url}': {said}"
         )),
     }
 }
