@@ -374,8 +374,21 @@ fn pure_eval_answers_like_nix() {
         r#"builtins.fetchTree { type = "gitlab"; owner = "o"; repo = "r"; host = "x.org"; }"#,
         "in pure evaluation mode, 'fetchTree' doesn't fetch unlocked input 'gitlab:o/r?host=x.org'",
     );
+    // a type iets has no fetcher for is refused by its name, locked or not
     err(
         r#"builtins.fetchTree { type = "file"; url = "https://example.com/x"; narHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; }"#,
+        "fetchTree input type 'file' is not supported",
+    );
+    err(
+        r#"builtins.fetchTree { type = "hg"; url = "https://x.org/r"; rev = "0123456789abcdef0123456789abcdef01234567"; }"#,
+        "fetchTree input type 'hg' is not supported",
+    );
+    err(
+        r#"builtins.fetchTree { type = "indirect"; id = "nixpkgs"; rev = "0123456789abcdef0123456789abcdef01234567"; }"#,
+        "fetchTree input type 'indirect' is not supported",
+    );
+    err(
+        r#"builtins.fetchTree { type = "file"; url = "https://example.com/x"; }"#,
         "an unlocked 'file' input 'https://example.com/x' in pure evaluation mode is not supported",
     );
     err(
