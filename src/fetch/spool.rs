@@ -287,11 +287,41 @@ fn lookup<'a>(root: &'a DraftDir, parts: &[Vec<u8>]) -> Option<&'a Draft> {
     at.get(last)
 }
 
+/// What an archive says of itself beside its members: the commit `git archive`
+/// names in its pax global header (`comment`), as GitHub's archives do, and
+/// its newest member's modification time, which Nix reads as a tarball's
+/// `lastModified` (tarfile.cc:unpackTarfileToSink).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct About {
+    pub commit: Option<String>,
+    pub last_modified: u64,
+}
+
+/// The commit the pax global header `entry` names, where it names one: 40 or
+/// 64 hex digits.
+fn archive_commit<R: io::Read>(entry: &mut tar::Entry<'_, R>) -> Option<String> {
+    let found = entry
+        .pax_extensions()
+        .ok()??
+        .flatten()
+        .find(|e| e.key() == Ok("comment"))?;
+    let commit = found.value().ok()?;
+    let hex = matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit());
+    hex.then(|| commit.to_string())
+}
+
 impl Tree {
     /// Indexes the decompressed tar in `spool`, which is read from the start and
     /// kept for `dump`. `max_size` is `fetch-max-size`: the spool and everything
     /// a sparse member expands to must fit in it together.
     pub fn index(spool: Spool, max_size: u64) -> Result<Tree> {
+        Tree::index_about(spool, max_size).map(|(tree, _)| tree)
+    }
+
+    /// [`Tree::index`], and what the archive says of itself beside its members
+    /// ([`About`]).
+    pub fn index_about(spool: Spool, max_size: u64) -> Result<(Tree, About)> {
+        let mut about = About::default();
         let Spool(spool) = spool;
         let mut root = DraftDir::new();
         let mut links: BTreeMap<Parts, Parts> = Default::default();
@@ -324,8 +354,10 @@ impl Tree {
                 // libarchive reads the pax global header as archive metadata,
                 // not as a member; GitHub's tarballs start with one.
                 if kind.is_pax_global_extensions() {
+                    about.commit = about.commit.or_else(|| archive_commit(&mut entry));
                     continue;
                 }
+                about.last_modified = about.last_modified.max(entry.header().mtime().unwrap_or(0));
                 let pax = pax_sparse(&mut entry)?;
                 let name = member_name(&pax, &entry)?;
                 let parts = parts_of(&unpack::member_path(&name));
@@ -444,10 +476,11 @@ impl Tree {
             })?;
             insert(&mut root, &parts, Draft::Leaf(copy), false);
         }
-        Ok(Tree {
+        let tree = Tree {
             src: Source::Spool { spool, sparse, map },
             root: Node::Dir(dereference(Draft::finish(root))),
-        })
+        };
+        Ok((tree, about))
     }
 
     /// The spool as one regular file, not executable: what `builtins.fetchurl`
@@ -1358,6 +1391,51 @@ pub(crate) mod tests {
         let index = encode_index(&root, (&hash, size));
         let packs = Arc::new(Packs::open(dir));
         (Tree::stored(root, packs), index)
+    }
+
+    /// An archive names the commit `git archive` writes in its pax global
+    /// header and dates itself by its newest member, a directory's included;
+    /// one with no such header names none.
+    #[test]
+    fn an_archive_names_its_commit_and_its_newest_member() {
+        let commit = "b1d9ab70662946ef0850d488da1c9019f3a9752a";
+        let archive = |global: bool| {
+            let mut tar = tar::Builder::new(Vec::new());
+            if global {
+                let record = format!(" comment={commit}\n");
+                let record = format!("{}{record}", record.len() + 2);
+                let mut h = tar::Header::new_ustar();
+                h.set_entry_type(tar::EntryType::XGlobalHeader);
+                h.set_size(record.len() as u64);
+                h.set_cksum();
+                tar.append_data(&mut h, "pax_global_header", record.as_bytes())
+                    .unwrap();
+            }
+            for (path, mtime, kind) in [("t/", 300, DIR), ("t/a", 100, REG), ("t/b", 200, REG)] {
+                let mut h = tar::Header::new_ustar();
+                h.set_entry_type(kind);
+                h.set_mode(0o644);
+                h.set_mtime(mtime);
+                h.set_size(0);
+                h.set_cksum();
+                tar.append_data(&mut h, path, &b""[..]).unwrap();
+            }
+            let mut spool = Spool::scratch().unwrap();
+            spool.write_all(&tar.into_inner().unwrap()).unwrap();
+            Tree::index_about(spool, u64::MAX).unwrap().1
+        };
+        let named = About {
+            commit: Some(commit.into()),
+            last_modified: 300,
+        };
+        assert_eq!(archive(true), named);
+        assert_eq!(
+            archive(false),
+            About {
+                commit: None,
+                last_modified: 300
+            }
+        );
     }
 
     fn spooled(entries: &[(&str, tar::EntryType, u32, &[u8])]) -> Tree {

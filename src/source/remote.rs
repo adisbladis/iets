@@ -36,6 +36,14 @@ use crate::{config, trace};
 /// prefetch-inputs` are the callers, and they must agree on the name.
 pub fn locked(ev: &mut Evaluator, attrs: &Attrs, pos: Pos) -> EvalResult<Tree> {
     let Some(nar_hash) = str_attr(attrs, "narHash") else {
+        // what `fetchTree` fetches before it knows the hash (fetchers.cc:fetchToStore):
+        // a pure evaluation reaches here only with a `rev`, which `check_locked` holds it to
+        if is_tarball_type(attrs) {
+            return unhashed_archive(ev, attrs, pos);
+        }
+        if str_attr(attrs, "type") == Some("git") {
+            return fetch_git::from_commit(ev, attrs, &git_url(attrs), None, pos);
+        }
         let msg = format!(
             "cannot fetch unlocked input '{}' (no narHash); run nix flake lock",
             to_url(attrs)
@@ -627,7 +635,10 @@ fn tarball_url(
     }
     let owner = str_attr(attrs, "owner").ok_or("the lock has no 'owner'")?;
     let repo = str_attr(attrs, "repo").ok_or("the lock has no 'repo'")?;
-    let rev = str_attr(attrs, "rev").ok_or("the lock has no 'rev'")?;
+    // an input no `rev` locks is read at its `ref`, else at the default branch
+    let rev = str_attr(attrs, "rev")
+        .or_else(|| str_attr(attrs, "ref"))
+        .unwrap_or("HEAD");
     let default_host = match ty {
         "gitlab" => "gitlab.com",
         "sourcehut" => "git.sr.ht",
@@ -731,6 +742,81 @@ fn fetch_tarball(
     })
 }
 
+/// An archive input no `narHash` names (fetchers.cc:fetchToStore, then
+/// tarball.cc and github.cc): downloaded and indexed as a locked one is, then
+/// hashed and kept in the input store under the name that hash gives it. A
+/// forge's input read at a ref takes the commit the archive names
+/// (`git archive`'s pax header), and every archive the newest time of its
+/// members as `lastModified`, unless the call names them.
+fn unhashed_archive(ev: &mut Evaluator, attrs: &Attrs, pos: Pos) -> EvalResult<Tree> {
+    let name = input_name(ev, attrs);
+    let fail = |e: String| {
+        Error::boxed(
+            ErrorKind::Eval,
+            format!("iets: cannot fetch input '{name}': {e}"),
+            pos,
+        )
+    };
+    let (url, headers) =
+        tarball_url(ev.session().nix_conf(), attrs).map_err(|e| fail(e.to_string()))?;
+    let staged =
+        treestore::stage("source").ok_or_else(|| fail("no cache directory to hold it".into()))?;
+    let mut spool = spool::Spool::create_in(staged.dir()).map_err(|e| fail(e.to_string()))?;
+    let limits = Limits::new(ev.session().nix_conf()).map_err(|e| fail(e.to_string()))?;
+    let local = local_file(ev, &url, pos)?;
+    download(ev, &url, local, &headers, limits, true, &mut spool).map_err(|(kind, e)| {
+        Error::boxed(kind, format!("iets: cannot fetch input '{name}': {e}"), pos)
+    })?;
+    let (tree, about) = spool::Tree::index_about(spool, limits.max_size)
+        .map_err(|e| fail(format!("cannot unpack it: {e}")))?;
+    let mut h = Hasher::new(HashAlgo::Sha256);
+    tree.dump(&mut h)
+        .map_err(|e| fail(format!("cannot hash it: {e}")))?;
+    let hash = h.finish();
+    let sp = treestore::store_path("source", &hash).map_err(|e| fail(e.to_string()))?;
+    let entry =
+        treestore::put("source", IngestionMethod::Recursive, &hash, staged, tree).map_err(|e| {
+            match e {
+                Rejected::Io(e) => fail(e.to_string()),
+                _ => fail("cannot keep it in the input store".into()),
+            }
+        })?;
+    adopt(ev, &sp, &entry);
+    let mut attrs = attrs.clone();
+    attrs.insert("narHash".into(), AttrVal::Str(hash.to_sri()));
+    if str_attr(&attrs, "type") != Some("tarball") && !attrs.contains_key("rev") {
+        let commit = about
+            .commit
+            .ok_or_else(|| fail("its archive names no commit to lock it at".into()))?;
+        attrs.insert("rev".into(), AttrVal::Str(commit));
+    }
+    attrs
+        .entry("lastModified".into())
+        .or_insert(AttrVal::Int(about.last_modified));
+    Ok(Tree {
+        path: sp,
+        attrs,
+        subdir: String::new(),
+        counter: None,
+    })
+}
+
+/// The URL of a `git` input as git reads it: older locks keep a flake's `dir`
+/// in it (git.cc:getRepoInfo).
+fn git_url(attrs: &Attrs) -> String {
+    let url = str_attr(attrs, "url").unwrap_or("");
+    match url.split_once('?') {
+        Some((base, q)) => {
+            let rest: Vec<&str> = q.split('&').filter(|p| !p.starts_with("dir=")).collect();
+            match rest.is_empty() {
+                true => base.to_string(),
+                false => format!("{base}?{}", rest.join("&")),
+            }
+        }
+        None => url.to_string(),
+    }
+}
+
 /// A locked `git` input, read by iets (`fetch_git::from_commit`). The tree
 /// must hash to what the lock says.
 fn fetch_git_input(
@@ -741,19 +827,7 @@ fn fetch_git_input(
     attrs: &Attrs,
     pos: Pos,
 ) -> EvalResult<()> {
-    let url = str_attr(attrs, "url").unwrap_or("");
-    // older locks keep a flake's `dir` in the URL (git.cc:getRepoInfo)
-    let url = match url.split_once('?') {
-        Some((base, q)) => {
-            let rest: Vec<&str> = q.split('&').filter(|p| !p.starts_with("dir=")).collect();
-            match rest.is_empty() {
-                true => base.to_string(),
-                false => format!("{base}?{}", rest.join("&")),
-            }
-        }
-        None => url.to_string(),
-    };
-    let tree = fetch_git::from_commit(ev, attrs, &url, None, pos)?;
+    let tree = fetch_git::from_commit(ev, attrs, &git_url(attrs), None, pos)?;
     if tree.path != *sp {
         let got = str_attr(&tree.attrs, "narHash").unwrap_or("");
         let mut e = Error::new(
