@@ -1,6 +1,7 @@
 //! The CA roots of both TLS clients: `NIX_SSL_CERT_FILE`, else `SSL_CERT_FILE`
 //! (Nix 2.34.8, libstore/filetransfer.cc), else the platform store, else the
-//! Mozilla set compiled in.
+//! Mozilla set where the `bundled-roots` feature compiles it in. With none, an
+//! https connection is refused.
 
 use std::env;
 use std::ffi::OsString;
@@ -22,6 +23,7 @@ pub fn roots() -> Result<&'static [TrustAnchor<'static>]> {
             choose(
                 |v| env::var_os(v),
                 || rustls_native_certs::load_native_certs().certs,
+                bundled,
             )
         })
         .as_deref()
@@ -30,10 +32,11 @@ pub fn roots() -> Result<&'static [TrustAnchor<'static>]> {
 
 /// The first variable that is set decides, even when empty: an empty
 /// `NIX_SSL_CERT_FILE` hides `SSL_CERT_FILE`, as in Nix. A named file that
-/// cannot be read is an error, never a fallback.
+/// cannot be read is an error, never a fallback, and so is no root anywhere.
 fn choose(
     var: impl Fn(&str) -> Option<OsString>,
     platform: impl FnOnce() -> Vec<CertificateDer<'static>>,
+    bundled: impl FnOnce() -> Option<Vec<TrustAnchor<'static>>>,
 ) -> result::Result<Vec<TrustAnchor<'static>>, String> {
     let named = ["NIX_SSL_CERT_FILE", "SSL_CERT_FILE"]
         .into_iter()
@@ -48,10 +51,22 @@ fn choose(
         return Ok(anchors);
     }
     let found = anchors(platform());
-    if found.is_empty() {
-        return Ok(webpki_roots::TLS_SERVER_ROOTS.to_vec());
+    if !found.is_empty() {
+        return Ok(found);
     }
-    Ok(found)
+    bundled().ok_or_else(|| {
+        "this host holds no CA certificate: NIX_SSL_CERT_FILE and SSL_CERT_FILE are unset, \
+         and the platform store holds none"
+            .to_string()
+    })
+}
+
+/// The Mozilla set, where the `bundled-roots` feature compiles it in.
+fn bundled() -> Option<Vec<TrustAnchor<'static>>> {
+    #[cfg(feature = "bundled-roots")]
+    return Some(webpki_roots::TLS_SERVER_ROOTS.to_vec());
+    #[cfg(not(feature = "bundled-roots"))]
+    None
 }
 
 fn read(path: &Path) -> result::Result<Vec<CertificateDer<'static>>, String> {
@@ -108,13 +123,35 @@ xaH3eJUFJGliZRO5NA==
 
     #[test]
     fn no_bundle_anywhere_gives_the_compiled_in_set() {
-        let got = choose(vars(&[]), Vec::new).unwrap();
-        assert_eq!(got.len(), webpki_roots::TLS_SERVER_ROOTS.len());
+        let set = || Some(anchors(vec![ca_der()]));
+        let got = choose(vars(&[]), Vec::new, set).unwrap();
+        assert_eq!(got.len(), 1);
+    }
+
+    #[test]
+    fn no_root_anywhere_is_refused_in_words_saying_so() {
+        let got = choose(vars(&[]), Vec::new, || None);
+        assert_eq!(
+            got.unwrap_err(),
+            "this host holds no CA certificate: NIX_SSL_CERT_FILE and SSL_CERT_FILE are unset, \
+             and the platform store holds none"
+        );
+    }
+
+    #[test]
+    fn the_compiled_in_set_is_mozillas_where_the_feature_builds_it() {
+        #[cfg(feature = "bundled-roots")]
+        assert_eq!(
+            bundled().map(|s| s.len()),
+            Some(webpki_roots::TLS_SERVER_ROOTS.len())
+        );
+        #[cfg(not(feature = "bundled-roots"))]
+        assert!(bundled().is_none());
     }
 
     #[test]
     fn the_platform_store_wins_over_the_compiled_in_set() {
-        let got = choose(vars(&[]), || vec![ca_der()]).unwrap();
+        let got = choose(vars(&[]), || vec![ca_der()], || None).unwrap();
         assert_eq!(got.len(), 1);
     }
 
@@ -126,6 +163,7 @@ xaH3eJUFJGliZRO5NA==
         let got = choose(
             vars(&[("NIX_SSL_CERT_FILE", &ca), ("SSL_CERT_FILE", &none)]),
             Vec::new,
+            || None,
         )
         .unwrap();
         assert_eq!(got.len(), 1);
@@ -141,6 +179,7 @@ xaH3eJUFJGliZRO5NA==
                 ("SSL_CERT_FILE", &none),
             ]),
             || vec![ca_der()],
+            || None,
         )
         .unwrap();
         assert_eq!(got.len(), 1);
@@ -151,6 +190,7 @@ xaH3eJUFJGliZRO5NA==
         let missing = choose(
             vars(&[("SSL_CERT_FILE", Path::new("/nonexistent/ca.pem"))]),
             Vec::new,
+            || None,
         );
         assert!(
             missing
@@ -159,7 +199,7 @@ xaH3eJUFJGliZRO5NA==
         );
         let d = tempdir().unwrap();
         let empty = file(d.path(), "empty.pem", "");
-        let got = choose(vars(&[("NIX_SSL_CERT_FILE", &empty)]), Vec::new);
+        let got = choose(vars(&[("NIX_SSL_CERT_FILE", &empty)]), Vec::new, || None);
         assert!(got.unwrap_err().ends_with("no CA certificate in the file"));
     }
 }

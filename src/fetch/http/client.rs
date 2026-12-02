@@ -723,7 +723,8 @@ async fn connect(u: &Url, url: &str, limits: Limits) -> Result<(Sender, Driver)>
         }
         let name = rustls::pki_types::ServerName::try_from(u.host.clone())
             .map_err(|_| bad(url, "the host is not a valid TLS name"))?;
-        let tls = tokio_rustls::TlsConnector::from(tls()?);
+        let roots = |e: Error| Error::Config(format!("cannot verify '{}': {e}", u.host));
+        let tls = tokio_rustls::TlsConnector::from(tls().map_err(roots)?);
         let tls = tls
             .connect(name, stream)
             .await
