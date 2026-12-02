@@ -273,14 +273,21 @@ fn resolve(base: &str, location: &str) -> String {
 }
 
 /// Process-wide on purpose: it is immutable, costly to build, and holds no
-/// run state, so two sessions may share it.
+/// run state, so two sessions may share it. Its crypto is the provider the
+/// host installed, else iets's own: a host whose other crates enable a second
+/// provider leaves rustls none to pick by itself.
 fn tls() -> Result<Arc<rustls::ClientConfig>> {
     static TLS: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     if let Some(cfg) = TLS.get() {
         return Ok(cfg.clone());
     }
     let roots = rustls::RootCertStore::from_iter(roots::roots()?.iter().cloned());
-    let mut cfg = rustls::ClientConfig::builder()
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| Error::Config(format!("cannot make the TLS configuration: {e}")))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
